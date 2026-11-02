@@ -97,6 +97,7 @@ ttf-dejavu
 ttf-inconsolata
 tumbler
 tuned
+typst
 unclutter
 unrar
 unzip
