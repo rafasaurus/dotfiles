@@ -22,7 +22,7 @@ def scenario(offline):
                 'case "$*" in\n*goldprice*) printf \'{"price":"3110.34768"}\' ;;\n'
                 '*) printf "Sunny +20C" ;;\nesac\n'),
             'pamixer': f'case "$1" in --get-mute) echo false ;; *) cat "{volume}" ;; esac\n',
-            'pactl': 'exit 0\n', 'airpods': 'exit 0\n',
+            'pactl': 'exit 0\n', 'busctl': 'exit 0\n', 'airpods': 'exit 0\n',
             'bluetoothctl': 'echo "Powered: yes"\n',
             'switch-theme': 'exit 0\n', 'nmcli': 'exit 0\n',
         }

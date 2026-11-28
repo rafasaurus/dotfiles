@@ -86,7 +86,8 @@ static const uint64_t STATUS_TICK_US = 200000ull;
 static const int    STATUS_TICK      = 6; /* former 1.2-second status cadence */
 static const int    THEME_EVERY    = 600;
 static const int    VOL_EVERY      = 60;
-static const uint64_t MUSIC_EVERY_US = 400000ull;
+static const uint64_t MUSIC_EVERY_US = 1000000ull;
+static const uint64_t MUSIC_FRAME_US = 400000ull;
 static const int    BATT_EVERY     = 120;
 static const int    TIME_EVERY     = 48;
 static const int    DISK_EVERY     = 720;
@@ -756,32 +757,59 @@ static void volume_text(char *out, size_t outsz) {
     }
 }
 
-static bool music_playing(void) {
-    FILE *fp = popen("timeout 1 pactl list sink-inputs 2>/dev/null", "r");
-    if (!fp) return false;
-
+/* Query all MPRIS players, not just whichever player was used most recently.
+ * Returns -1 when none reports a usable PlaybackStatus. */
+static int mpris_playing(void) {
+    FILE *fp = popen(
+        "LC_ALL=C timeout -k .2 .8 sh -c '"
+        "busctl --user --no-pager --no-legend list | "
+        "while read -r name rest; do "
+        "case \"$name\" in org.mpris.MediaPlayer2.*) "
+        "busctl --user --timeout=.2 get-property \"$name\" /org/mpris/MediaPlayer2 "
+        "org.mpris.MediaPlayer2.Player PlaybackStatus;; esac; done' 2>/dev/null", "r");
+    if (!fp) return -1;
     char line[128];
-    bool playing = false;
+    int playing = -1;
     while (fgets(line, sizeof line, fp)) {
-        if (strstr(line, "Corked: no")) {
-            playing = true;
-            break;
-        }
+        if (strcmp(line, "s \"Playing\"\n") == 0) playing = 1;
+        else if (playing < 0 && (strcmp(line, "s \"Paused\"\n") == 0 ||
+                                  strcmp(line, "s \"Stopped\"\n") == 0))
+            playing = 0;
     }
     pclose(fp);
     return playing;
 }
 
-static void equalizer_text(char *out, size_t outsz) {
-    static const char *const notes[] = { "♪✨", "✨♫", "♬✨" };
-    static unsigned frame;
+/* Untagged browser tabs, notifications, and calls are not evidence of music. */
+static bool music_stream_playing(void) {
+    FILE *fp = popen("LC_ALL=C timeout -k .2 .8 pactl list sink-inputs 2>/dev/null", "r");
+    if (!fp) return false;
 
-    if (!music_playing()) {
-        out[0] = '\0';
-        return;
+    char line[512];
+    bool playing = false;
+    bool uncorked = false, unmuted = false, music = false;
+    while (fgets(line, sizeof line, fp)) {
+        if (strncmp(line, "Sink Input #", 12) == 0) {
+            uncorked = unmuted = music = false;
+        } else {
+            const char *field = line + strspn(line, " \t");
+            if (strcmp(field, "Corked: no\n") == 0) uncorked = true;
+            if (strcmp(field, "Mute: no\n") == 0) unmuted = true;
+            if (strcmp(field, "media.role = \"music\"\n") == 0) music = true;
+            playing |= uncorked && unmuted && music;
+        }
     }
-    snprintf(out, outsz, "^fg(FABA17)%s^fg()", notes[frame]);
-    frame = (frame + 1) % (sizeof notes / sizeof notes[0]);
+    return pclose(fp) == 0 && playing;
+}
+
+static void music_status(char *out, size_t outsz) {
+    int mpris = mpris_playing();
+    snprintf(out, outsz, "%s", (mpris < 0 ? music_stream_playing() : mpris != 0) ? "1" : "");
+}
+
+static size_t equalizer_frame(char *out, size_t outsz, uint64_t frame) {
+    static const char *const notes[] = { "♪✨", "✨♫", "♬✨" };
+    return snprintf(out, outsz, "^fg(FABA17)%s^fg()", notes[frame % 3]);
 }
 
 /* Check airpods connection status (polled infrequently) - with timeout to prevent hangs */
@@ -1306,10 +1334,14 @@ static size_t render_ticker(const Ticker *ticker, char *out, size_t cap) {
     return len;
 }
 
-static size_t render_unit(const Unit *u, char *out, size_t cap) {
+static size_t render_unit(const Unit *u, char *out, size_t cap, uint64_t music_frame) {
     size_t blen;
     if (u->ticker) {
         blen = render_ticker(u->ticker, out, cap);
+    } else if (u->update == music_status) {
+        if (!u->buffer[0]) return 0;
+        blen = equalizer_frame(out, cap, music_frame);
+        if (blen >= cap) return 0;
     } else {
         blen = strlen(u->buffer);
         if (blen >= cap) return 0;
@@ -1491,7 +1523,8 @@ int main(int argc, char **argv) {
         {
             .name = "Equalizer",
             .interval_us = MUSIC_EVERY_US,
-            .update = equalizer_text,
+            .update = music_status,
+            .asynchronous = true,
             .signal_idx = -1
         },
         {
@@ -1633,17 +1666,21 @@ int main(int argc, char **argv) {
     }
 
     bool dirty = true;
+    uint64_t last_music_frame = 0;
     sigset_t wait_mask;
     sigemptyset(&wait_mask);
     for (;;) {
         sig_atomic_t current_mask = update_mask;
         update_mask = 0;
         uint64_t current_time = now_us();
+        uint64_t music_frame = current_time / MUSIC_FRAME_US;
+        bool animate_music = false;
 
         for (int i = 0; i < num_units; i++) {
             Ticker *ticker = units[i].ticker;
             bool changed = collect_unit(&units[i]);
             dirty |= changed && (!ticker || ticker->expanded);
+            if (units[i].update == music_status) animate_music = units[i].buffer[0] != '\0';
             if (ticker) {
                 if (ticker->hacker_news &&
                     (current_mask & (sig_atomic_t)(1u << HN_TOGGLE_SIGNAL))) {
@@ -1666,13 +1703,14 @@ int main(int argc, char **argv) {
             }
         }
 
+        dirty |= animate_music && music_frame != last_music_frame;
         if (dirty) {
             char bar[2046];  /* dwlb -status-stdin: at most 2045 bytes plus newline. */
             size_t bar_len = 0;
             bool have_unit = false;
             for (int i = 0; i < num_units; i++) {
                 char rendered[768];
-                size_t rlen = render_unit(&units[i], rendered, sizeof rendered);
+                size_t rlen = render_unit(&units[i], rendered, sizeof rendered, music_frame);
                 if (!rlen) continue;
                 size_t separator = have_unit ? 1 : 0;
                 if (bar_len <= sizeof bar - 1 && separator <= sizeof bar - 1 - bar_len &&
@@ -1687,10 +1725,12 @@ int main(int argc, char **argv) {
 
             printf("%s\n", bar);
             fflush(stdout);
+            last_music_frame = music_frame;
             dirty = false;
         }
 
         uint64_t next_deadline = UINT64_MAX;
+        if (animate_music) next_deadline = (music_frame + 1) * MUSIC_FRAME_US;
         current_time = now_us();
         for (int i = 0; i < num_units; ++i) {
             if (units[i].next_deadline_us < next_deadline)

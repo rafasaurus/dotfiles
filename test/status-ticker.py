@@ -21,7 +21,7 @@ class TickerTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f'{self.temp}:{os.environ["PATH"]}',
                         FETCH_LOG=str(self.temp / 'fetches'))
         self.pending = b''
-        for name in ('curl', 'pamixer', 'pactl', 'airpods', 'bluetoothctl',
+        for name in ('curl', 'pamixer', 'pactl', 'busctl', 'airpods', 'bluetoothctl',
                      'switch-theme', 'nmcli'):
             self.helper(name, 'exit 1\n')
 
@@ -126,6 +126,37 @@ class TickerTests(unittest.TestCase):
                                 capture_output=True, timeout=2)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b'Usage:', result.stderr)
+
+    def test_music_status_uses_all_players_and_ignores_untagged_audio(self):
+        status = self.temp / 'player-status'
+        status.write_text('Playing\n')
+        self.helper('busctl', f'''case "$*" in
+*list) printf 'org.mpris.MediaPlayer2.paused\\norg.mpris.MediaPlayer2.other\\n' ;;
+*paused*) printf 's "Paused"\\n' ;;
+*) printf 's "%s"\\n' "$(cat "{status}")" ;;
+esac
+''')
+        # An unrelated browser stream is uncorked throughout the test.
+        self.helper('pactl', "printf 'Sink Input #1\\n Corked: no\\n Mute: no\\n'\n")
+        self.start()
+        first = self.frame(lambda s: '^fg(FABA17)' in s)
+        self.frame(lambda s: '^fg(FABA17)' in s and
+                   s.split('^fg(FABA17)', 1)[1].split('^fg()', 1)[0] !=
+                   first.split('^fg(FABA17)', 1)[1].split('^fg()', 1)[0])
+        status.write_text('Paused\n')
+        self.frame(lambda s: '^fg(FABA17)' not in s)
+
+    def test_music_status_falls_back_to_tagged_stream_without_mpris(self):
+        self.helper('pactl', '''printf 'Sink Input #1\\n Corked: no\\n Mute: no\\n'
+printf 'Sink Input #2\\n Corked: no\\n Mute: yes\\n media.role = "music"\\n'
+printf 'Sink Input #3\\n Corked: no\\n Mute: no\\n media.role = "music"\\n'
+''')
+        self.start()
+        self.frame(lambda s: '^fg(FABA17)' in s)
+        self.helper('pactl', '''printf 'Sink Input #1\\n Corked: no\\n Mute: no\\n'
+printf 'Sink Input #2\\n Corked: no\\n Mute: yes\\n media.role = "music"\\n'
+''')
+        self.frame(lambda s: '^fg(FABA17)' not in s)
 
 
 if __name__ == '__main__':

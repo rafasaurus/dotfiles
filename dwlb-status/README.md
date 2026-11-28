@@ -47,3 +47,11 @@ Hacker News width or timing, use `dwlb-status-hacker-news` as the command in
 your own `--ticker` option.
 
 Run `make -C dwlb-status test` for offline ticker tests.
+
+## Music indicator
+
+The equalizer appears when any desktop MPRIS player reports `Playing`.
+If none reports a playback state, it falls back to unmuted, uncorked
+PulseAudio/PipeWire streams explicitly tagged `music`. Untagged audio alone
+does not trigger it. Playback is checked in the background about once a
+second, independently of the equalizer animation.
