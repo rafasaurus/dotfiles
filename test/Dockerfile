@@ -7,6 +7,7 @@ RUN pacman -Syu --noconfirm --needed \
       tmux \
       neovim \
       fzf \
+      python \
       ripgrep \
       fd \
       make \

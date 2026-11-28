@@ -1,6 +1,7 @@
 #!/bin/sh
 # Startup script for wayland session
 
+"$HOME/.local/bin/helpers/display" --autostart &
 systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR QT_QPA_PLATFORMTHEME XCURSOR_THEME XCURSOR_SIZE &
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_RUNTIME_DIR &
 dbus-update-activation-environment --systemd --all &
@@ -11,7 +12,6 @@ wmbubble &
 bluetoothctl power on &
 autored
 xrdb -merge ~/.Xresources &
-wlr-randr --output eDP-1 --mode 1920x1200@120
 mako &
 notify-send "Welcome to Rice of rafasaurus" &
 

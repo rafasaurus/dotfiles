@@ -4,7 +4,6 @@
 [ -f "$HOME/.cache/wal/colors.sh" ] && . "$HOME/.cache/wal/colors.sh"
 
 alias ka='killall'
-alias kanshi='kanshi -c "$HOME/.config/kanshi/config.$(hostname)"'
 alias dmenu_command='$HOME/.local/bin/dmenu_command'
 alias vi='/usr/bin/vim'
 alias rm='trash-put'

@@ -1,19 +1,117 @@
 #!/usr/bin/env bash
 
 config="${XDG_CONFIG_HOME:-$HOME/.config}/kanshi/config"
+live="Configure connected monitors"
+both="Both"
+builtin_only="Built-in only"
+external_only="External only"
 
 fail() {
     printf 'display: %s\n' "$1" >&2
-    notify-send -u critical "Display profile" "$1"
+    if command -v notify-send >/dev/null; then
+        notify-send -u critical -- "Display" "$1" || :
+    fi
     exit 1
 }
 
-# Extract named profiles, including quoted names.
-profiles=$(sed -nE 's/^[[:space:]]*profile[[:space:]]+("([^"]+)"|([^[:space:]{"#]+)).*/\2\3/p' "$config") || fail "Cannot read $config"
-[[ -n "$profiles" ]] || fail "No named profiles in $config"
-chosen=$(printf '%s\n' "$profiles" | dmenu_command --prompt="Display profile: ") || exit 0
-[[ -n "$chosen" ]] || exit 0
+configure_monitors() {
+    local help option
+    local -a options=()
+    command -v wdisplays >/dev/null || fail "Install wdisplays to configure connected monitors."
+    help=$(wdisplays --help 2>/dev/null)
+    for option in --no-auto-apply --no-preview --no-kanshi; do
+        [[ "$help" == *"$option"* ]] && options+=("$option")
+    done
+    GDK_BACKEND=wayland exec wdisplays "${options[@]}"
+}
 
-# Fuzzel allows custom input; only accept a listed profile.
-grep -Fxq -- "$chosen" <<< "$profiles" || fail "Unknown profile: $chosen"
-kanshictl switch "$chosen" || fail "Failed to apply $chosen. Is Kanshi running?"
+detect_outputs() {
+    local state names name
+    builtin=()
+    external=()
+    state=$(wlr-randr --json) || return 1
+    names=$(python3 -c 'import json, sys
+for head in json.load(sys.stdin):
+    print(head["name"])' <<< "$state") || return 1
+    while IFS= read -r name; do
+        case "$name" in
+            eDP-*|LVDS-*|DSI-*) builtin+=("$name") ;;
+            ""|HEADLESS-*|WL-*|X11-*|Virtual-*|Writeback-*) ;;
+            *) external+=("$name") ;;
+        esac
+    done <<< "$names"
+    [[ ${#builtin[@]} -gt 0 && ${#external[@]} -gt 0 ]]
+}
+
+apply_layout() {
+    local name previous= result
+    local -a enabled=() disabled=() args=()
+    detect_outputs || fail "Display setup changed. Reopen Power → Display and try again."
+    case "$1" in
+        "$both") enabled=("${builtin[@]}" "${external[@]}") ;;
+        "$builtin_only") enabled=("${builtin[@]}"); disabled=("${external[@]}") ;;
+        "$external_only") enabled=("${external[@]}"); disabled=("${builtin[@]}") ;;
+    esac
+    for name in "${enabled[@]}"; do
+        args+=(--output "$name" --on)
+        if [[ -n "$previous" ]]; then
+            args+=(--right-of "$previous")
+        else
+            args+=(--pos 0,0)
+        fi
+        previous=$name
+    done
+    for name in "${disabled[@]}"; do
+        args+=(--output "$name" --off)
+    done
+    if ! result=$(wlr-randr "${args[@]}" 2>&1); then
+        fail "Could not apply '$1': ${result:-See the dwl session log (journalctl -t dwl).}"
+    fi
+}
+
+if [[ $# -eq 1 && "$1" == --autostart ]]; then
+    [[ -n "$WAYLAND_DISPLAY" && -f "$config" && -r "$config" ]] || exit 0
+    command -v kanshi >/dev/null || fail "Install kanshi to use saved display profiles."
+    if command -v kanshictl >/dev/null && kanshictl status >/dev/null 2>&1; then
+        exit 0
+    fi
+    exec kanshi -c "$config"
+fi
+
+[[ $# -eq 0 ]] || fail "Usage: display [--autostart]"
+[[ -n "$WAYLAND_DISPLAY" ]] || fail "Run this in a dwl Wayland session."
+
+profiles=
+if [[ -f "$config" && -r "$config" ]]; then
+    profiles=$(sed -nE 's/^[[:space:]]*profile[[:space:]]+("([^"]+)"|([^[:space:]{"#]+))[[:space:]]*(\{.*|#.*)?$/\2\3/p' "$config")
+fi
+choices=()
+if detect_outputs 2>/dev/null; then
+    choices+=("$both" "$builtin_only" "$external_only")
+fi
+if [[ -z "$profiles" && ${#choices[@]} -eq 0 ]]; then
+    configure_monitors
+fi
+
+command -v dmenu_command >/dev/null || fail "Cannot find dmenu_command."
+choices+=("$live")
+profile_choices=$(printf '%s\n' "$profiles" | awk 'NF && !seen[$0]++ { print "Profile: " $0 }')
+if [[ -n "$profile_choices" ]]; then
+    mapfile -t -O "${#choices[@]}" choices <<< "$profile_choices"
+fi
+chosen=$(printf '%s\n' "${choices[@]}" | dmenu_command --prompt="Display: ") || exit 0
+[[ -n "$chosen" ]] || exit 0
+# Fuzzel allows custom input; only accept a listed choice.
+printf '%s\n' "${choices[@]}" | grep -Fxq -- "$chosen" || fail "Unknown display choice: $chosen"
+if [[ "$chosen" == "$live" ]]; then
+    configure_monitors
+fi
+case "$chosen" in
+    "$both"|"$builtin_only"|"$external_only") apply_layout "$chosen"; exit ;;
+esac
+
+command -v kanshictl >/dev/null || fail "Install kanshi to use saved display profiles."
+profile=${chosen#Profile: }
+if ! result=$(kanshictl switch "$profile" 2>&1); then
+    fail "Could not apply '$profile': ${result:-See the dwl session log (journalctl -t dwl).}"
+fi

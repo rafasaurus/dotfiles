@@ -110,6 +110,7 @@ wf-recorder
 wget
 wireplumber
 wl-clipboard
+wlr-randr
 wlroots0.20
 wmenu
 wtype

@@ -10,5 +10,9 @@ profile dual {
 
 profile laptop_only {
     output LVDS-1 enable mode 1366x768 position 0,0
-    ...output HDMI-A-1 disable
+    output HDMI-A-1 disable
+}
+
+profile undocked {
+    output LVDS-1 enable mode 1366x768 position 0,0
 }

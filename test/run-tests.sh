@@ -41,6 +41,9 @@ for f in .bashrc .bash_profile .profile .aliasrc .wprofile .winitrc toggle-git.s
 	fi
 done
 
+head "display helper"
+python3 "$DOTFILES/test/display.py" && ok "display helper regression tests" || bad "display helper regression tests"
+
 head "packages.txt format"
 valid_name='^[a-zA-Z0-9@._+:-]+$'
 if [ ! -s "$DOTFILES/packages.txt" ]; then
