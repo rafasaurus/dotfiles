@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Print the current Hacker News front-page titles for dwlb-status."""
+
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+
+
+API = "https://hacker-news.firebaseio.com/v0"
+TOP_COUNT = 4
+MAX_RESPONSE = 256 * 1024
+
+
+def valid_id(value):
+    return (0 < len(value) <= 10 and value.isascii() and value.isdecimal()
+            and 0 < int(value) <= 2147483647)
+
+
+def fetch_json(url):
+    with urlopen(url, timeout=5) as response:
+        data = response.read(MAX_RESPONSE + 1)
+    if len(data) > MAX_RESPONSE:
+        raise ValueError("response too large")
+    return json.loads(data)
+
+
+def fetch_item(story_id):
+    return fetch_json(f"{API}/item/{story_id}.json")
+
+
+def top_stories():
+    ranking = fetch_json(f"{API}/topstories.json")
+    if not isinstance(ranking, list):
+        return []
+    ids = [str(i) for i in ranking[:TOP_COUNT] if valid_id(str(i))]
+    stories = []
+    with ThreadPoolExecutor(max_workers=TOP_COUNT) as pool:
+        for story_id, item in zip(ids, pool.map(fetch_item, ids)):
+            title = item.get("title") if isinstance(item, dict) else None
+            if isinstance(title, str) and (title := " ".join(unescape(title).split())):
+                stories.append((story_id, title))
+    return stories
+
+
+def article_url(url, fallback):
+    if isinstance(url, str) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme in ("https", "http") and parsed.hostname:
+                return url
+        except ValueError:
+            pass
+    return fallback
+
+
+def open_story(story_id):
+    fallback = f"https://news.ycombinator.com/item?id={story_id}"
+    try:
+        item = fetch_item(story_id)
+    except (OSError, ValueError):
+        item = None
+    url = article_url(item.get("url"), fallback) if isinstance(item, dict) else fallback
+    os.execlp("xdg-open", "xdg-open", url)
+
+
+def feed_text(stories, with_ids):
+    if with_ids:
+        return "\n".join(f"{story_id}\t{title}" for story_id, title in stories)
+    return "  •  ".join(title for _, title in stories)
+
+
+def main():
+    args = sys.argv[1:]
+    try:
+        if len(args) == 2 and args[0] == "--open" and valid_id(args[1]):
+            open_story(args[1])
+        if args not in ([], ["--items"]):
+            return 1
+        text = feed_text(top_stories(), bool(args))
+        if not text:
+            return 1
+        sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

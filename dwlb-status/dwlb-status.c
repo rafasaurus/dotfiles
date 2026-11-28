@@ -16,11 +16,40 @@
 #include <stdarg.h>
 #include <sys/select.h>
 #include <fcntl.h>
+#include <locale.h>
+#include <wchar.h>
 
 /* ---------- Tunables ---------- */
 #ifndef RAPL_EVERY_DEFAULT
 #define RAPL_EVERY_DEFAULT 5   /* sample RAPL each tick by default (set via -r or env RAPL_EVERY) */
 #endif
+
+#define MAX_TICKERS 4
+#define TICKER_TEXT_SIZE 3072  /* Worker result fits in one atomic pipe write. */
+#define TICKER_MAX_WIDTH 48
+#define TICKER_LABEL_BYTES 24
+#define HN_MAX_STORIES 4
+#define HN_TOGGLE_SIGNAL 6
+
+typedef struct {
+    size_t start, end;
+    unsigned id;
+} Story;
+
+typedef struct {
+    const char *label;
+    const char *command;
+    size_t width;
+    uint64_t step_us;
+    uint64_t deadline_us;
+    size_t offset;
+    bool scrolling;
+    bool hacker_news;
+    bool expanded;
+    Story stories[HN_MAX_STORIES];
+    size_t story_count;
+    char text[TICKER_TEXT_SIZE];
+} Ticker;
 
 typedef struct {
     void (*update)(char *out, size_t sz);
@@ -37,6 +66,7 @@ typedef struct {
     bool asynchronous;
     pid_t worker_pid;
     int worker_fd;
+    Ticker *ticker;
 } __attribute__((aligned(64))) Unit;
 
 static void notify_text(const char *title, const char *message);
@@ -93,6 +123,124 @@ static inline uint64_t now_us(void) {
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
 }
 
+/* Commands come from local configuration, never from a feed. Read and drain
+ * stdout even when it exceeds our limit, so a verbose command can exit cleanly. */
+static void ticker_fetch(const Ticker *ticker, char *out, size_t sz) {
+    FILE *fp = popen(ticker->command, "r");
+    if (!fp) return;
+    size_t len = fread(out, 1, sz - 1, fp);
+    char discard[512];
+    while (fread(discard, 1, sizeof discard, fp) > 0) {}
+    bool ok = !ferror(fp);
+    int status = pclose(fp);
+    out[ok && status == 0 ? len : 0] = '\0';
+}
+
+/* Fold whitespace and drop invalid UTF-8 and controls. */
+static size_t ticker_normalize(char *text, size_t cap, const char *raw,
+                               size_t remaining, size_t *columns) {
+    size_t len = 0;
+    bool space = false;
+    while (remaining) {
+        wchar_t wc;
+        size_t n = mbrtowc(&wc, raw, remaining, &(mbstate_t){0});
+        if (n == (size_t)-2) break;
+        if (n == (size_t)-1) { ++raw; --remaining; continue; }
+
+        int width = wcwidth(wc);
+        if (wc == L' ' || wc == L'\t' || wc == L'\n' || wc == L'\r') {
+            space = len > 0;
+        } else if (width > 0 || (width == 0 && len > 0 && !space)) {
+            if (len + space + n > cap) break;
+            if (space) { text[len++] = ' '; ++*columns; }
+            memcpy(text + len, raw, n);
+            len += n;
+            *columns += width;
+            space = false;
+        }
+        raw += n;
+        remaining -= n;
+    }
+    return len;
+}
+
+static bool ticker_load(Ticker *ticker, const char *raw) {
+    static const char gap[] = "   |   ";
+    static const char separator[] = " • ";
+    char text[TICKER_TEXT_SIZE];
+    const size_t cap = sizeof text - sizeof gap;
+    size_t len = 0, columns = 0, story_count = 0;
+    Story stories[HN_MAX_STORIES] = {0};
+    if (ticker->hacker_news) {
+        /* The HN helper supplies ID<TAB>title records. Only a validated
+         * numeric ID reaches a click command, never the headline or URL. */
+        for (const char *end; story_count < HN_MAX_STORIES &&
+             (end = strchr(raw, '\n')); raw = end + 1) {
+            char *title;
+            unsigned long id = strtoul(raw, &title, 10);
+            if (!isdigit((unsigned char)*raw) || title >= end || *title != '\t' ||
+                id == 0 || id > INT_MAX)
+                continue;
+            ++title;
+            size_t sep = len ? sizeof separator - 1 : 0;
+            if (len + sep >= cap) break;
+            size_t start = len + sep;
+            size_t n = ticker_normalize(text + start, cap - start, title,
+                                        end - title, &columns);
+            if (!n) continue;
+            if (sep) {
+                memcpy(text + len, separator, sep);
+                columns += 3;
+            }
+            len = start + n;
+            stories[story_count++] = (Story){start, len, (unsigned)id};
+        }
+    } else {
+        len = ticker_normalize(text, cap, raw, strlen(raw), &columns);
+    }
+    if (!len) return false;   /* Preserve the last good result on failure. */
+    text[len] = '\0';
+    bool scrolling = columns > ticker->width;
+    if (scrolling) memcpy(text + len, gap, sizeof gap);
+    if (!strcmp(ticker->text, text) && story_count == ticker->story_count) {
+        size_t i = 0;
+        while (i < story_count && stories[i].id == ticker->stories[i].id &&
+               stories[i].start == ticker->stories[i].start && stories[i].end == ticker->stories[i].end)
+            ++i;
+        if (i == story_count) return false;
+    }
+    strcpy(ticker->text, text);
+    memcpy(ticker->stories, stories, sizeof stories);
+    ticker->story_count = story_count;
+    ticker->scrolling = scrolling;
+    ticker->offset = 0;
+    ticker->deadline_us = now_us() + ticker->step_us;
+    return true;
+}
+
+/* ticker_load guarantees all stored bytes are valid printable UTF-8. */
+static size_t ticker_char(const char *text, int *width) {
+    wchar_t wc;
+    size_t n = mbrtowc(&wc, text, MB_CUR_MAX, &(mbstate_t){0});
+    *width = wcwidth(wc);
+    return n;
+}
+
+static bool ticker_advance(Ticker *ticker, uint64_t now) {
+    if (!ticker->expanded || !ticker->scrolling || now < ticker->deadline_us) return false;
+    const char *start = ticker->text + ticker->offset;
+    int width;
+    const char *next = start + ticker_char(start, &width);
+    while (*next) {
+        size_t n = ticker_char(next, &width);
+        if (width) break;
+        next += n;
+    }
+    ticker->offset = *next ? (size_t)(next - ticker->text) : 0;
+    ticker->deadline_us = now + ticker->step_us;
+    return true;
+}
+
 /* Network requests must never hold up the first frame or periodic local
  * updates. Workers only calculate text; the parent owns rendering/signals. */
 static bool update_unit(Unit *unit) {
@@ -110,13 +258,15 @@ static bool update_unit(Unit *unit) {
         close(fds[0]);
         /* Do not keep the bar's output pipeline alive across a restart. */
         close(STDOUT_FILENO);
-        char result[sizeof unit->buffer] = {0};
-        unit->update(result, sizeof result);
+        char result[TICKER_TEXT_SIZE] = {0};
+        size_t size = unit->ticker ? sizeof result : sizeof unit->buffer;
+        if (unit->ticker) ticker_fetch(unit->ticker, result, size);
+        else unit->update(result, size);
         ssize_t written;
-        do { written = write(fds[1], result, sizeof result); }
+        do { written = write(fds[1], result, size); }
         while (written < 0 && errno == EINTR);
         close(fds[1]);
-        _exit(written == (ssize_t)sizeof result ? 0 : 1);
+        _exit(written == (ssize_t)size ? 0 : 1);
     }
     close(fds[1]);
     unit->worker_pid = pid;
@@ -129,13 +279,18 @@ static bool collect_unit(Unit *unit) {
     int status;
     pid_t result = waitpid(unit->worker_pid, &status, WNOHANG);
     if (result == 0 || (result < 0 && errno == EINTR)) return false;
-    char text[sizeof unit->buffer] = {0};
+    char text[TICKER_TEXT_SIZE];
+    size_t size = unit->ticker ? sizeof text : sizeof unit->buffer;
     bool changed = false;
     if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
-        read(unit->worker_fd, text, sizeof text) == (ssize_t)sizeof text) {
-        text[sizeof text - 1] = '\0';
-        changed = memcmp(unit->buffer, text, sizeof text) != 0;
-        memcpy(unit->buffer, text, sizeof text);
+        read(unit->worker_fd, text, size) == (ssize_t)size) {
+        text[size - 1] = '\0';
+        if (unit->ticker) {
+            changed = ticker_load(unit->ticker, text);
+        } else {
+            changed = memcmp(unit->buffer, text, size) != 0;
+            memcpy(unit->buffer, text, size);
+        }
     }
     close(unit->worker_fd);
     unit->worker_pid = 0;
@@ -431,14 +586,18 @@ static bool read_mem_kib(uint64_t *total_kib, uint64_t *avail_kib) {
     return true;
 }
 
-/* Disk usage via statvfs() (bytes) */
-static bool read_disk_bytes(const char *path, uint64_t *used, uint64_t *total) {
+/* Match df: available space excludes blocks reserved for privileged users. */
+static bool read_disk_percent(const char *path, unsigned *percent) {
     struct statvfs v;
     if (statvfs(path, &v) != 0) return false;
-    uint64_t total_b = (uint64_t)v.f_frsize * (uint64_t)v.f_blocks;
-    uint64_t avail_b = (uint64_t)v.f_frsize * (uint64_t)v.f_bavail;
-    uint64_t used_b  = total_b - avail_b;
-    *total = total_b; *used = used_b; return true;
+    if (v.f_bfree > v.f_blocks) return false;
+    long double used = v.f_blocks - v.f_bfree;
+    long double total = used + v.f_bavail;
+    if (total == 0) return false;
+    long double usage = 100.0L * used / total;
+    unsigned whole = (unsigned)usage;
+    *percent = whole + (usage > whole);
+    return true;
 }
 
 static bool discover_battery(char *path, size_t pathsz) {
@@ -707,12 +866,11 @@ static void theme_text(char *out, size_t outsz) {
 
 static void disk_text(char *out, size_t outsz) {
     const char *home = getenv("HOME");
-    if (!home) home = "/";
-    uint64_t used_b=0, tot_b=0;
-    if (!read_disk_bytes(home, &used_b, &tot_b)) { read_disk_bytes("/", &used_b, &tot_b); }
-    double used = (double)used_b / (1024.0*1024.0*1024.0);
-    double tot  = (double)tot_b  / (1024.0*1024.0*1024.0);
-    snprintf(out, outsz, "💾 %.0f/%.0fGiB", used, tot);
+    unsigned percent;
+    if (home && read_disk_percent(home, &percent))
+        snprintf(out, outsz, "💾 %u%%", percent);
+    else
+        snprintf(out, outsz, "💾 --%%");
 }
 
 static void gold_text(char *out, size_t outsz) {
@@ -741,7 +899,7 @@ static void gold_text(char *out, size_t outsz) {
         out[0] = '\0';
         return;
     }
-    snprintf(out, outsz, "^fg(FFD700)💰^fg() $%.2f/g", value / 31.1034768);
+    snprintf(out, outsz, "^fg(FFD700)💰^fg() $%.1f/g", value / 31.1034768);
 }
 
 /* Untrusted text must not introduce dwlb commands. Never split an escaped ^^. */
@@ -807,10 +965,6 @@ static void calendar_details(void) {
     system("notify-send -a dwlb-status Calendar \"$(cal -n 2)\"");
 }
 
-static void duck_text(char *out, size_t outsz) {
-    snprintf(out, outsz, "🦆");
-}
-
 static void launcher_text(char *out, size_t outsz) {
     snprintf(out, outsz, "🐧");
 }
@@ -825,9 +979,9 @@ static void ram_text(char *out, size_t outsz) {
         uint64_t used_kib = mem_tot - mem_avl;
         double used_g = (double)used_kib / 1048576.0;
         double tot_g  = (double)mem_tot   / 1048576.0;
-        snprintf(out, outsz, "🧠 %.1f/%.1fGiB", used_g, tot_g);
+        snprintf(out, outsz, "🧠 %.1f/%.1fG", used_g, tot_g);
     } else {
-        snprintf(out, outsz, "🧠 --/--GiB");
+        snprintf(out, outsz, "🧠 --/--G");
     }
 }
 
@@ -1086,20 +1240,89 @@ static inline bool wrap_tag(char *buf, size_t cap, size_t *len, const char *tag,
     return true;
 }
 
-static void render_unit(const Unit *u, char *out, size_t *out_len) {
-    char temp[512];
-    size_t blen = strlen(u->buffer);
-    if (__builtin_expect(blen >= sizeof(temp), 0)) return;
-    memcpy(temp, u->buffer, blen + 1);
+static unsigned ticker_story_at(const Ticker *ticker, size_t offset) {
+    for (size_t i = 0; i < ticker->story_count; ++i)
+        if (offset >= ticker->stories[i].start && offset < ticker->stories[i].end)
+            return ticker->stories[i].id;
+    return 0;
+}
 
-    wrap_tag(temp, sizeof temp, &blen, "lm", 2, u->left_click);
-    wrap_tag(temp, sizeof temp, &blen, "mm", 2, u->middle_click);
-    wrap_tag(temp, sizeof temp, &blen, "rm", 2, u->right_click);
-    wrap_tag(temp, sizeof temp, &blen, "us", 2, u->scroll_up);
-    wrap_tag(temp, sizeof temp, &blen, "ds", 2, u->scroll_down);
+static size_t render_ticker(const Ticker *ticker, char *out, size_t cap) {
+    /* Reserve space for click tags, including a headline split by wraparound. */
+    size_t tags = ticker->story_count ?
+        (ticker->story_count + 1) * sizeof("^lm(dwlb-status-hacker-news --open 2147483647)^lm()") : 0;
+    if (cap < 2 * TICKER_LABEL_BYTES + 2 + 4 * ticker->width + tags +
+              (ticker->hacker_news ? sizeof("^lm(dwlb-status --signal 6)^lm()") : 0) ||
+        (!ticker->hacker_news && !ticker->text[0]))
+        return 0;
+    escape_status_text(out, cap, ticker->label);
+    size_t len = strlen(out);
+    if (ticker->hacker_news) {
+        char command[32];
+        snprintf(command, sizeof command, "dwlb-status --signal %d", HN_TOGGLE_SIGNAL);
+        wrap_tag(out, cap, &len, "lm", 2, command);
+    }
+    if (!ticker->expanded || !ticker->text[0]) return len;
+    if (len) out[len++] = ' ';
 
-    memcpy(out, temp, blen + 1);
-    *out_len = blen;
+    size_t columns = 0;
+    unsigned active_story = 0;
+    for (const char *p = ticker->text + ticker->offset; *p;) {
+        int width;
+        size_t n = ticker_char(p, &width);
+        if (columns + width > ticker->width) break;
+        columns += width;
+        unsigned story = ticker_story_at(ticker, p - ticker->text);
+        if (story != active_story) {
+            if (active_story) {
+                memcpy(out + len, "^lm()", 5);
+                len += 5;
+                tags -= 5;
+            }
+            if (story) {
+                size_t ntag = snprintf(out + len, cap - len,
+                                       "^lm(dwlb-status-hacker-news --open %u)", story);
+                len += ntag;
+                tags -= ntag;
+            }
+            active_story = story;
+        }
+        size_t bytes = *p == '^' ? 2 : n;
+        /* Leave room for the remaining columns even with many combining marks. */
+        if (len + bytes + 4 * (ticker->width - columns) + tags < cap) {
+            if (*p == '^') out[len++] = '^';
+            memcpy(out + len, p, n);
+            len += n;
+        }
+        p += n;
+        if (!*p && ticker->scrolling) p = ticker->text;
+    }
+    if (active_story) {
+        memcpy(out + len, "^lm()", 5);
+        len += 5;
+    }
+    while (columns++ < ticker->width) out[len++] = ' ';
+    out[len] = '\0';
+    return len;
+}
+
+static size_t render_unit(const Unit *u, char *out, size_t cap) {
+    size_t blen;
+    if (u->ticker) {
+        blen = render_ticker(u->ticker, out, cap);
+    } else {
+        blen = strlen(u->buffer);
+        if (blen >= cap) return 0;
+        memcpy(out, u->buffer, blen + 1);
+    }
+    if (!blen) return 0;
+
+    wrap_tag(out, cap, &blen, "lm", 2, u->left_click);
+    wrap_tag(out, cap, &blen, "mm", 2, u->middle_click);
+    wrap_tag(out, cap, &blen, "rm", 2, u->right_click);
+    wrap_tag(out, cap, &blen, "us", 2, u->scroll_up);
+    wrap_tag(out, cap, &blen, "ds", 2, u->scroll_down);
+    return blen;
 }
 
 static void send_signal(int sig_idx) {
@@ -1129,6 +1352,20 @@ static void send_signal(int sig_idx) {
     closedir(dir);
 }
 
+static void ticker_usage(FILE *out) {
+    fprintf(out, "Usage: dwlb-status [-r TICKS] [--hacker-news] "
+                 "[--ticker LABEL COLUMNS STEP_MS REFRESH_SECONDS COMMAND]...\n"
+                 "Up to %d tickers; widths are 2-%d columns. Commands supply plain UTF-8 on stdout.\n",
+            MAX_TICKERS, TICKER_MAX_WIDTH);
+}
+
+static unsigned ticker_number(const char *arg, unsigned min, unsigned max) {
+    if (!isdigit((unsigned char)arg[0])) return 0;
+    char *end;
+    unsigned long n = strtoul(arg, &end, 10);
+    return *end || n < min || n > max ? 0 : (unsigned)n;
+}
+
 int main(int argc, char **argv) {
     /* dwlb ignores SIGCHLD; click-launched helpers must be able to wait for
      * their children so popen/system report the actual command status. */
@@ -1139,6 +1376,19 @@ int main(int argc, char **argv) {
 
     /* Signal mode: ./dwlb-status --signal N */
     for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--ticker") == 0) {
+            if (argc - i <= 5) { ticker_usage(stderr); return 1; }
+            i += 5;
+            continue;
+        }
+        if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--rapl-every") == 0) && i + 1 < argc) {
+            ++i;
+            continue;
+        }
+        if (strcmp(argv[i], "--help") == 0) {
+            ticker_usage(stdout);
+            return 0;
+        }
         if (strcmp(argv[i], "--bluetooth-toggle") == 0) {
             int status = bluetooth_toggle();
             send_signal(2);
@@ -1192,7 +1442,29 @@ int main(int argc, char **argv) {
             n <= UINT64_MAX / (STATUS_TICK * STATUS_TICK_US))
             rapl_every_us = n * STATUS_TICK * STATUS_TICK_US;
     }
+    Ticker tickers[MAX_TICKERS] = {0};
+    uint64_t refresh_us[MAX_TICKERS];
+    int num_tickers = 0;
     for (int i = 1; i < argc; ++i) {
+        bool hn = strcmp(argv[i], "--hacker-news") == 0;
+        if (hn || strcmp(argv[i], "--ticker") == 0) {
+            if (num_tickers == MAX_TICKERS) { ticker_usage(stderr); return 1; }
+            const char *label = hn ? "📰" : argv[++i];
+            unsigned width = hn ? 30 : ticker_number(argv[++i], 2, TICKER_MAX_WIDTH);
+            unsigned step = hn ? 160 : ticker_number(argv[++i], 50, 10000);
+            unsigned refresh = hn ? 900 : ticker_number(argv[++i], 1, 86400);
+            const char *command = hn ? "timeout -k 1 8 dwlb-status-hacker-news --items" : argv[++i];
+            if (!width || !step || !refresh || !command[0] || strlen(label) > TICKER_LABEL_BYTES) {
+                ticker_usage(stderr);
+                return 1;
+            }
+            tickers[num_tickers] = (Ticker){
+                .label = label, .command = command, .hacker_news = hn, .expanded = !hn,
+                .width = width, .step_us = 1000ull * step
+            };
+            refresh_us[num_tickers++] = 1000000ull * refresh;
+            continue;
+        }
         if ((strcmp(argv[i], "-r") == 0 || strcmp(argv[i], "--rapl-every") == 0) && i+1 < argc) {
             char *end = NULL;
             errno = 0;
@@ -1201,6 +1473,10 @@ int main(int argc, char **argv) {
                 n <= UINT64_MAX / (STATUS_TICK * STATUS_TICK_US))
                 rapl_every_us = n * STATUS_TICK * STATUS_TICK_US;
         }
+    }
+    if (num_tickers && !setlocale(LC_CTYPE, "C.UTF-8")) {
+        fputs("dwlb-status: tickers require the C.UTF-8 locale\n", stderr);
+        return 1;
     }
 
     /* CPU temp path (discover once) */
@@ -1211,7 +1487,7 @@ int main(int argc, char **argv) {
     prev_us_g = now_us();
     read_cpu_totals(&prev_idle_g, &prev_total_g);
 
-    Unit units[] = {
+    const Unit initial_units[] = {
         {
             .name = "Equalizer",
             .interval_us = MUSIC_EVERY_US,
@@ -1263,14 +1539,6 @@ int main(int argc, char **argv) {
             .asynchronous = true,
             .interval_us = WEATHER_EVERY_US,
             .update = weather_text,
-            .signal_idx = -1
-        },
-        {
-            .name = "Duck",
-            .interval_us = 999999ull * STATUS_TICK_US,
-            .update = duck_text,
-            .left_click = "sh -c 'pgrep -x wmbubble >/dev/null || wmbubble &'",
-            .right_click = "pkill -x wmbubble",
             .signal_idx = -1
         },
         {
@@ -1349,7 +1617,14 @@ int main(int argc, char **argv) {
             .signal_idx = -1
         }
     };
-    int num_units = sizeof(units) / sizeof(units[0]);
+    Unit units[sizeof initial_units / sizeof *initial_units + MAX_TICKERS];
+    for (int i = 0; i < num_tickers; ++i)
+        units[i] = (Unit){
+            .interval_us = refresh_us[i], .signal_idx = -1,
+            .asynchronous = true, .ticker = &tickers[i]
+        };
+    memcpy(units + num_tickers, initial_units, sizeof initial_units);
+    int num_units = num_tickers + sizeof initial_units / sizeof *initial_units;
 
     /* Initial update */
     for (int i = 0; i < num_units; i++) {
@@ -1366,7 +1641,18 @@ int main(int argc, char **argv) {
         uint64_t current_time = now_us();
 
         for (int i = 0; i < num_units; i++) {
-            dirty |= collect_unit(&units[i]);
+            Ticker *ticker = units[i].ticker;
+            bool changed = collect_unit(&units[i]);
+            dirty |= changed && (!ticker || ticker->expanded);
+            if (ticker) {
+                if (ticker->hacker_news &&
+                    (current_mask & (sig_atomic_t)(1u << HN_TOGGLE_SIGNAL))) {
+                    ticker->expanded = !ticker->expanded;
+                    ticker->deadline_us = current_time + ticker->step_us;
+                    dirty = true;
+                }
+                dirty |= ticker_advance(ticker, current_time);
+            }
             bool sig_hit = (units[i].signal_idx != -1 &&
                             (current_mask & (sig_atomic_t)(1u << units[i].signal_idx)));
             bool time_hit = current_time >= units[i].next_deadline_us;
@@ -1381,13 +1667,13 @@ int main(int argc, char **argv) {
         }
 
         if (dirty) {
-            char bar[4096];
+            char bar[2046];  /* dwlb -status-stdin: at most 2045 bytes plus newline. */
             size_t bar_len = 0;
             bool have_unit = false;
             for (int i = 0; i < num_units; i++) {
-                char rendered[512];
-                size_t rlen = 0;
-                render_unit(&units[i], rendered, &rlen);
+                char rendered[768];
+                size_t rlen = render_unit(&units[i], rendered, sizeof rendered);
+                if (!rlen) continue;
                 size_t separator = have_unit ? 1 : 0;
                 if (bar_len <= sizeof bar - 1 && separator <= sizeof bar - 1 - bar_len &&
                     rlen <= sizeof bar - 1 - bar_len - separator) {
@@ -1406,9 +1692,13 @@ int main(int argc, char **argv) {
 
         uint64_t next_deadline = UINT64_MAX;
         current_time = now_us();
-        for (int i = 0; i < num_units; ++i)
+        for (int i = 0; i < num_units; ++i) {
             if (units[i].next_deadline_us < next_deadline)
                 next_deadline = units[i].next_deadline_us;
+            const Ticker *ticker = units[i].ticker;
+            if (ticker && ticker->expanded && ticker->scrolling && ticker->deadline_us < next_deadline)
+                next_deadline = ticker->deadline_us;
+        }
 
         uint64_t wait_us = next_deadline > current_time ? next_deadline - current_time : 0;
         struct timespec timeout = {

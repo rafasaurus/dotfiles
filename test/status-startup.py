@@ -2,6 +2,7 @@
 """Regression: slow/offline HTTP must not block the bar or volume signals."""
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import subprocess
@@ -50,7 +51,12 @@ def scenario(offline):
             raise AssertionError(f'Timed out waiting for {fragment!r}')
 
         try:
-            line_with(b'42%', 1)
+            initial = line_with(b'42%', 1).decode()
+            assert '🦆' not in initial and 'wmbubble' not in initial
+            ram = initial.split('🧠 ', 1)[1].split()[0]
+            assert ram.endswith('G'), ram
+            disk = re.search(r'💾 ([0-9]+)%\^lm\(\)', initial)
+            assert disk and 0 <= int(disk[1]) <= 100, initial
             first = time.monotonic() - start
             assert first < 1, first
             volume.write_text('43')
@@ -60,7 +66,7 @@ def scenario(offline):
                 line_with(b'Sunny +20C', 4)
                 # Both workers started together; gold must also arrive promptly.
                 # It may have arrived in an earlier status frame.
-                line_with(b'$100.00/g', 2)
+                line_with(b'$100.0/g', 2)
             else:
                 time.sleep(2.2)
                 assert process.poll() is None
