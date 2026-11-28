@@ -1451,7 +1451,7 @@ int main(int argc, char **argv) {
             if (num_tickers == MAX_TICKERS) { ticker_usage(stderr); return 1; }
             const char *label = hn ? "📰" : argv[++i];
             unsigned width = hn ? 30 : ticker_number(argv[++i], 2, TICKER_MAX_WIDTH);
-            unsigned step = hn ? 160 : ticker_number(argv[++i], 50, 10000);
+            unsigned step = hn ? 130 : ticker_number(argv[++i], 50, 10000);
             unsigned refresh = hn ? 900 : ticker_number(argv[++i], 1, 86400);
             const char *command = hn ? "timeout -k 1 8 dwlb-status-hacker-news --items" : argv[++i];
             if (!width || !step || !refresh || !command[0] || strlen(label) > TICKER_LABEL_BYTES) {

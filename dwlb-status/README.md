@@ -22,7 +22,7 @@ The ticker starts collapsed to 📰 at the left edge of the status section.
 Click 📰 to show the scrolling top four headlines in a 30-column window.
 Click 📰 again to collapse it. Click a headline
 to open the article in your default browser, or its Hacker News discussion
-when there’s no article link. The text moves every 160 ms and refreshes every
+when there’s no article link. The text moves every 130 ms and refreshes every
 15 minutes, even when collapsed. If the network fails, the last successful
 headlines remain available.
 
