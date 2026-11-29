@@ -101,11 +101,6 @@ reinstall : uninstall-gui install-gui install-prereqs install-aur
 reinstall-gui: uninstall-gui install-gui
 
 install-gui :
-	if ! git -C external/dwl apply --reverse --check ../../patches/dwl-hex-languages.patch 2>/dev/null; then \
-		(git -C external/dwl apply --reverse --check ../../patches/dwl-hex.patch 2>/dev/null || \
-		 git -C external/dwl apply ../../patches/dwl-hex.patch) && \
-		git -C external/dwl apply ../../patches/dwl-hex-languages.patch; \
-	fi
 	cp common/.config/wall.png $(HOME)/.config/wall.png
 	sudo $(MAKE) -C external/dwl install -j
 	sudo $(MAKE) -C external/wlbubble install -j
