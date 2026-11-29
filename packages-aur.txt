@@ -5,3 +5,4 @@ python312
 python38
 librepods-git
 cpuid2cpuflags
+hex-bin

@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+
+language=${1:-}
+case "$language" in
+    hy) model=whisper_large_v3_turbo ;;
+    en) model=cohere_transcribe ;;
+    *) echo "Usage: hex-dictate en|hy" >&2; exit 2 ;;
+esac
+
+# Serialize the model selection and start/stop across both shortcuts.
+exec 9>"${XDG_RUNTIME_DIR:?}/hex-dictate.lock"
+flock 9
+
+status=$(hex status --json)
+if [ "$(printf '%s\n' "$status" | jq -r '.capture.state')" = recording ]; then
+    exec hex dictation stop
+fi
+
+if [ "$language" = en ]; then
+    models=$(hex model list --json)
+    if ! printf '%s\n' "$models" | jq -e \
+        'any(.models[]; .id == "cohere_transcribe" and .installed)' >/dev/null; then
+        model=parakeet_unified_en
+    fi
+fi
+
+ready_filter='.listener.running and .model.installed and (.model.preparing == null)
+    and .model.id == $model and .model.language == $language'
+if ! printf '%s\n' "$status" | jq -e --arg model "$model" --arg language "$language" \
+    "$ready_filter" >/dev/null; then
+    hex model use "$model" --language "$language"
+    # Hex acknowledges the switch before the model has finished loading.
+    attempts=0
+    while :; do
+        status=$(hex status --json)
+        if printf '%s\n' "$status" | jq -e --arg model "$model" --arg language "$language" \
+            "$ready_filter" >/dev/null; then
+            break
+        fi
+        if printf '%s\n' "$status" | jq -e \
+            '.model.preparing == null and .model.error != null' >/dev/null; then
+            printf '%s\n' "$status" | jq -r '.model.error' >&2
+            exit 1
+        fi
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 360 ]; then
+            echo "Hex did not become ready for $language; check hex status." >&2
+            exit 1
+        fi
+        sleep 0.25
+    done
+fi
+exec hex dictation start

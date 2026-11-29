@@ -50,3 +50,23 @@ Disable any other display manager first. Use the tty1 login instead of startw;
 dwl exits or crashes return to authentication. Log out of other TTY shells.
 Logs: `journalctl -t dwl -b`. Recovery: Ctrl+Alt+F2, log in, run
 `sudo systemctl disable greetd`, then reboot.
+
+Optional voice dictation (Hex):
+- On an AVX2-capable Arch machine, install with `paru -S hex-bin`. The
+  dotfiles already list `wl-clipboard` and `wtype`. If Hex can't open the
+  default microphone on PipeWire, run `hex devices`. If it lists
+  `PipeWire Sound Server`, select it with
+  `hex settings set microphone 'PipeWire Sound Server'`; otherwise install
+  `pipewire-alsa` to route the default ALSA device through PipeWire.
+- Run `make stow` and `make install-gui`, then restart dwl to load the shortcuts.
+  Run `hex` inside dwl for first-time setup and the speech model download.
+  Closing the Hex window leaves dictation running. On later logins, use
+  `hex start` from a dwl terminal to start it in the background.
+- Press Super+F8 for Armenian or Super+F9 for English. Press again to
+  transcribe and paste. Install Whisper for Armenian with
+  `hex model install whisper_large_v3_turbo --language hy`. English uses
+  Cohere Transcribe if installed, otherwise Parakeet Unified English.
+  Wait for the recording indicator when changing languages.
+- Super+F10 pastes the last dictation. Release Super promptly so it doesn't interfere
+  with paste. Hex defaults to Ctrl+V; enable Terminal paste in Hex if your
+  target expects Ctrl+Shift+V.

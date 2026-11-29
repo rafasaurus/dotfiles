@@ -36,6 +36,7 @@ highlight
 htop
 imagemagick
 inetutils
+jq
 kanshi
 less
 libc++
