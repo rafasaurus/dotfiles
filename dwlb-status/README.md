@@ -11,8 +11,8 @@ Install the updated status binary and its Python 3 feed helper:
 make -C dwlb-status install
 ```
 
-To enable it on your bar, change the status pipeline in your host's
-`relaunch_statusbar.sh` to:
+The tracked `relaunch_statusbar.sh` scripts enable it by default. If you
+maintain your own launcher, use this status pipeline:
 
 ```sh
 dwlb-status --hacker-news | dwlb -status-stdin all &
