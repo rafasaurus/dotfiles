@@ -1586,6 +1586,7 @@ int main(int argc, char **argv) {
             .name = "Globe",
             .interval_us = 999999ull * STATUS_TICK_US,
             .update = globe_text,
+            .left_click = "hex-dictate en",
             .signal_idx = -1
         },
         {
