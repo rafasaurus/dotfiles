@@ -87,7 +87,7 @@ static const int    STATUS_TICK      = 6; /* former 1.2-second status cadence */
 static const int    THEME_EVERY    = 600;
 static const int    VOL_EVERY      = 60;
 static const uint64_t MUSIC_EVERY_US = 1000000ull;
-static const uint64_t MUSIC_FRAME_US = 400000ull;
+static const uint64_t ANIM_FRAME_US = 500000ull;
 static const int    BATT_EVERY     = 120;
 static const int    TIME_EVERY     = 48;
 static const int    DISK_EVERY     = 720;
@@ -812,6 +812,15 @@ static size_t equalizer_frame(char *out, size_t outsz, uint64_t frame) {
     return snprintf(out, outsz, "^fg(FABA17)%s^fg()", notes[frame % 3]);
 }
 
+static void globe_text(char *out, size_t outsz) {
+    snprintf(out, outsz, "🌍");
+}
+
+static size_t globe_frame(char *out, size_t outsz, uint64_t frame) {
+    static const char *const globes[] = { "🌎", "🌍", "🌏" };
+    return snprintf(out, outsz, "%s", globes[frame % 3]);
+}
+
 /* Check airpods connection status (polled infrequently) - with timeout to prevent hangs */
 static void airpods_text(char *out, size_t outsz) {
     FILE *fp = popen("timeout 2 airpods -s 2>/dev/null", "r");
@@ -880,7 +889,10 @@ static void time_text(char *out, size_t outsz) {
     char date[16], timebuf[16];
     strftime(date, sizeof date, "%Y-%m-%d", &tm);
     strftime(timebuf, sizeof timebuf, "%H:%M", &tm);
-    snprintf(out, outsz, "📅 %s 🕒 %s", date, timebuf);
+    static const char *const faces[] = {
+        "🕛", "🕐", "🕑", "🕒", "🕓", "🕔", "🕕", "🕖", "🕗", "🕘", "🕙", "🕚"
+    };
+    snprintf(out, outsz, "📅 %s %s %s", date, faces[tm.tm_hour % 12], timebuf);
 }
 
 static void theme_text(char *out, size_t outsz) {
@@ -1334,13 +1346,16 @@ static size_t render_ticker(const Ticker *ticker, char *out, size_t cap) {
     return len;
 }
 
-static size_t render_unit(const Unit *u, char *out, size_t cap, uint64_t music_frame) {
+static size_t render_unit(const Unit *u, char *out, size_t cap, uint64_t anim_frame) {
     size_t blen;
     if (u->ticker) {
         blen = render_ticker(u->ticker, out, cap);
     } else if (u->update == music_status) {
         if (!u->buffer[0]) return 0;
-        blen = equalizer_frame(out, cap, music_frame);
+        blen = equalizer_frame(out, cap, anim_frame);
+        if (blen >= cap) return 0;
+    } else if (u->update == globe_text) {
+        blen = globe_frame(out, cap, anim_frame);
         if (blen >= cap) return 0;
     } else {
         blen = strlen(u->buffer);
@@ -1568,6 +1583,12 @@ int main(int argc, char **argv) {
             .signal_idx = -1
         },
         {
+            .name = "Globe",
+            .interval_us = 999999ull * STATUS_TICK_US,
+            .update = globe_text,
+            .signal_idx = -1
+        },
+        {
             .name = "Weather",
             .asynchronous = true,
             .interval_us = WEATHER_EVERY_US,
@@ -1666,21 +1687,19 @@ int main(int argc, char **argv) {
     }
 
     bool dirty = true;
-    uint64_t last_music_frame = 0;
+    uint64_t last_anim_frame = 0;
     sigset_t wait_mask;
     sigemptyset(&wait_mask);
     for (;;) {
         sig_atomic_t current_mask = update_mask;
         update_mask = 0;
         uint64_t current_time = now_us();
-        uint64_t music_frame = current_time / MUSIC_FRAME_US;
-        bool animate_music = false;
+        uint64_t anim_frame = current_time / ANIM_FRAME_US;
 
         for (int i = 0; i < num_units; i++) {
             Ticker *ticker = units[i].ticker;
             bool changed = collect_unit(&units[i]);
             dirty |= changed && (!ticker || ticker->expanded);
-            if (units[i].update == music_status) animate_music = units[i].buffer[0] != '\0';
             if (ticker) {
                 if (ticker->hacker_news &&
                     (current_mask & (sig_atomic_t)(1u << HN_TOGGLE_SIGNAL))) {
@@ -1703,14 +1722,14 @@ int main(int argc, char **argv) {
             }
         }
 
-        dirty |= animate_music && music_frame != last_music_frame;
+        dirty |= anim_frame != last_anim_frame;
         if (dirty) {
             char bar[2046];  /* dwlb -status-stdin: at most 2045 bytes plus newline. */
             size_t bar_len = 0;
             bool have_unit = false;
             for (int i = 0; i < num_units; i++) {
                 char rendered[768];
-                size_t rlen = render_unit(&units[i], rendered, sizeof rendered, music_frame);
+                size_t rlen = render_unit(&units[i], rendered, sizeof rendered, anim_frame);
                 if (!rlen) continue;
                 size_t separator = have_unit ? 1 : 0;
                 if (bar_len <= sizeof bar - 1 && separator <= sizeof bar - 1 - bar_len &&
@@ -1725,12 +1744,11 @@ int main(int argc, char **argv) {
 
             printf("%s\n", bar);
             fflush(stdout);
-            last_music_frame = music_frame;
+            last_anim_frame = anim_frame;
             dirty = false;
         }
 
-        uint64_t next_deadline = UINT64_MAX;
-        if (animate_music) next_deadline = (music_frame + 1) * MUSIC_FRAME_US;
+        uint64_t next_deadline = (anim_frame + 1) * ANIM_FRAME_US;
         current_time = now_us();
         for (int i = 0; i < num_units; ++i) {
             if (units[i].next_deadline_us < next_deadline)
