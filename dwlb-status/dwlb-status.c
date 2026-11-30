@@ -813,12 +813,18 @@ static size_t equalizer_frame(char *out, size_t outsz, uint64_t frame) {
 }
 
 static void globe_text(char *out, size_t outsz) {
-    snprintf(out, outsz, "🌍");
+    FILE *fp = popen("timeout 1 hex status --json 2>/dev/null | jq -r '.capture.state' 2>/dev/null", "r");
+    char state[32] = "";
+    if (fp) {
+        if (!fgets(state, sizeof state, fp)) state[0] = '\0';
+        pclose(fp);
+    }
+    snprintf(out, outsz, "%s", strcmp(state, "recording\n") == 0 ? "1" : "");
 }
 
-static size_t globe_frame(char *out, size_t outsz, uint64_t frame) {
+static size_t globe_frame(char *out, size_t outsz, uint64_t frame, bool listening) {
     static const char *const globes[] = { "🌎", "🌍", "🌏" };
-    return snprintf(out, outsz, "%s", globes[frame % 3]);
+    return snprintf(out, outsz, "%s", globes[listening ? 1 : frame % 3]);
 }
 
 /* Check airpods connection status (polled infrequently) - with timeout to prevent hangs */
@@ -1355,7 +1361,7 @@ static size_t render_unit(const Unit *u, char *out, size_t cap, uint64_t anim_fr
         blen = equalizer_frame(out, cap, anim_frame);
         if (blen >= cap) return 0;
     } else if (u->update == globe_text) {
-        blen = globe_frame(out, cap, anim_frame);
+        blen = globe_frame(out, cap, anim_frame, u->buffer[0] != '\0');
         if (blen >= cap) return 0;
     } else {
         blen = strlen(u->buffer);
@@ -1584,10 +1590,11 @@ int main(int argc, char **argv) {
         },
         {
             .name = "Globe",
-            .interval_us = 999999ull * STATUS_TICK_US,
+            .interval_us = 2 * STATUS_TICK_US,
+            .asynchronous = true,
             .update = globe_text,
-            .left_click = "hex-dictate en",
-            .signal_idx = -1
+            .left_click = "sh -c 'hex-dictate en; dwlb-status --signal 7'",
+            .signal_idx = 7
         },
         {
             .name = "Weather",
