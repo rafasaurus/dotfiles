@@ -479,7 +479,6 @@ static void discover_powercounters(void) {
 
 #define MAX_CPU_CORES 128
 static char *cpu_temp_path_g = NULL;
-static char *cpu_core_path_g = NULL;
 static char *cpu_core_paths_g[MAX_CPU_CORES];
 static size_t cpu_core_count_g = 0;
 
@@ -514,8 +513,6 @@ static void discover_temp_paths(void) {
                             asprintf(&path, "%s/temp%d_input", base, i);
                             if (path && cpu_core_count_g < MAX_CPU_CORES) {
                                 cpu_core_paths_g[cpu_core_count_g++] = path;
-                                if (!cpu_core_path_g && strncmp(ltxt, "Core 0", 6) == 0)
-                                    cpu_core_path_g = path;
                             } else {
                                 free(path);
                             }
@@ -1032,29 +1029,9 @@ static void ram_text(char *out, size_t outsz) {
 }
 
 static void temp_text(char *out, size_t outsz) {
-    uint64_t pkg_milli = 0, core_milli = 0;
-    bool has_pkg = false, has_core = false;
-
+    uint64_t pkg_milli = 0;
     if (cpu_temp_path_g && read_u64_file(cpu_temp_path_g, &pkg_milli)) {
-        has_pkg = true;
-    }
-    for (size_t i = 0; i < cpu_core_count_g; ++i) {
-        uint64_t current = 0;
-        if (read_u64_file(cpu_core_paths_g[i], &current) && (!has_core || current > core_milli)) {
-            core_milli = current;
-            has_core = true;
-        }
-    }
-    if (!has_core && cpu_core_path_g && read_u64_file(cpu_core_path_g, &core_milli)) {
-        has_core = true;
-    }
-
-    if (has_pkg && has_core) {
-        snprintf(out, outsz, "🔥 %llu/%llu°C", (unsigned long long)(pkg_milli/1000ull), (unsigned long long)(core_milli/1000ull));
-    } else if (has_pkg) {
         snprintf(out, outsz, "🔥 %llu°C", (unsigned long long)(pkg_milli/1000ull));
-    } else if (has_core) {
-        snprintf(out, outsz, "🔥 %llu°C", (unsigned long long)(core_milli/1000ull));
     } else {
         snprintf(out, outsz, "🔥 ?°C");
     }
