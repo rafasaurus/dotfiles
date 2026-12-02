@@ -625,14 +625,10 @@ static bool battery_u64(const char *bat, const char *attr, uint64_t *out) {
 }
 
 static const char *battery_icon(uint64_t pct) {
-    if (pct < 13) return "";
-    if (pct < 38) return "";
-    if (pct < 63) return "";
-    if (pct < 88) return "";
-    return "";
+    return pct <= 20 ? "🪫" : "🔋";
 }
 
-/* Battery snapshot: returns text like "🔌  92% ~1.8h" or " 50%" */
+/* Battery snapshot: returns text like "🔌 🔋 92% ~1.8h" or "🔋 50%" */
 static void battery_text(char *out, size_t outsz) {
     char B[PATH_MAX];
     if (!discover_battery(B, sizeof B)) { snprintf(out, outsz, "🔋 ??"); return; }
