@@ -624,7 +624,15 @@ static bool battery_u64(const char *bat, const char *attr, uint64_t *out) {
     return sysfs_file_path(p, sizeof p, bat, attr) && read_u64_file(p, out);
 }
 
-/* Battery snapshot: returns text like "🔌 92% ~1.8h" or "🔋 85%" */
+static const char *battery_icon(uint64_t pct) {
+    if (pct < 13) return "";
+    if (pct < 38) return "";
+    if (pct < 63) return "";
+    if (pct < 88) return "";
+    return "";
+}
+
+/* Battery snapshot: returns text like "🔌  92% ~1.8h" or " 50%" */
 static void battery_text(char *out, size_t outsz) {
     char B[PATH_MAX];
     if (!discover_battery(B, sizeof B)) { snprintf(out, outsz, "🔋 ??"); return; }
@@ -668,8 +676,8 @@ static void battery_text(char *out, size_t outsz) {
         have_pct = true;
     }
 
-    char icon[8] = "🔋";
-    if (strcmp(status, "Charging") == 0) strcpy(icon, "🔌");
+    const char *icon = have_pct ? battery_icon(pct) : "🔋";
+    const char *charging = strcmp(status, "Charging") == 0 ? "🔌 " : "";
 
     /* ETA (hours, 1 decimal) */
     char eta[32] = "";
@@ -685,9 +693,9 @@ static void battery_text(char *out, size_t outsz) {
     }
 
     if (have_pct)
-        snprintf(out, outsz, "%s %llu%%%s", icon, (unsigned long long)pct, eta);
+        snprintf(out, outsz, "%s%s %llu%%%s", charging, icon, (unsigned long long)pct, eta);
     else
-        snprintf(out, outsz, "%s%s", icon, eta);
+        snprintf(out, outsz, "%s%s%s", charging, icon, eta);
 }
 
 static void battery_details(void) {

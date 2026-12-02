@@ -23,6 +23,8 @@ $(PROG): $(SRC)
 
 test: $(PROG)
 	python3 ../test/status-ticker.py
+	@tmp=$$(mktemp); trap 'rm -f "$$tmp"' EXIT; \
+		$(CC) $(CFLAGS) $(CPPFLAGS) ../test/status-battery.c -o "$$tmp" $(LDFLAGS) && "$$tmp"
 
 install: $(PROG)
 	@mkdir -p "$(BINDIR)"
