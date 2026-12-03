@@ -3,7 +3,7 @@ export EDITOR=nvim
 export TERMINAL=alacritty
 export BROWSER=brave
 export LD_LIBRARY_PATH="/usr/local/lib"
-export FZF_DEFAULT_OPTS=''
+export FZF_DEFAULT_OPTS='--color=base16'
 
 PATH=$PATH:$HOME/.scripts/tools
 PATH=$PATH:$HOME/.scripts/commands

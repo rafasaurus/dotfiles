@@ -1,8 +1,5 @@
 #!/bin/sh
 
-# load colors from wal
-[ -f "$HOME/.cache/wal/colors.sh" ] && . "$HOME/.cache/wal/colors.sh"
-
 alias ka='killall'
 alias dmenu_command='$HOME/.local/bin/dmenu_command'
 alias vi='/usr/bin/vim'
