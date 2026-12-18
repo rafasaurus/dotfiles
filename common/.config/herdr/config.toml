@@ -1,0 +1,11 @@
+onboarding = false
+[keys]
+# Non-default tmux bindings; the rest match Herdr defaults.
+prefix = "backtick"
+split_vertical = "prefix+|"
+move_tab_previous = "prefix+<"
+move_tab_next = "prefix+>"
+[theme]
+name = "vesper"
+[session]
+resume_agents_on_restore = true

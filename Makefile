@@ -62,6 +62,11 @@ docker-shell : docker-build
 stow : check_dirs
 	python3 "$(CURDIR)/scripts/migrate-weekly-todo.py"
 	stow --target $(HOME) --verbose $(STOW_PACKAGES)
+	@if command -v herdr >/dev/null 2>&1; then \
+		mkdir -p "$(HOME)/.claude"; \
+		herdr integration install opencode; \
+		herdr integration install claude; \
+	fi
 
 restow :
 	python3 "$(CURDIR)/scripts/migrate-weekly-todo.py"

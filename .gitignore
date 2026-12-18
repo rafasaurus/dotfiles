@@ -57,3 +57,10 @@ dwlb-status/dwlb-status
 .helpers
 common/obsidian/
 /second-brain/
+
+# Herdr-managed OpenCode integration (installed by `make stow`)
+common/.config/opencode/plugins/herdr-agent-state.js
+common/.config/opencode/herdr-opencode/
+common/.config/opencode/herdr-tui-session.js
+common/.config/opencode/cli.json
+common/.config/opencode/tui.jsonc
