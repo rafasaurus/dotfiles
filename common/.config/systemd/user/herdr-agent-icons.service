@@ -1,0 +1,12 @@
+[Unit]
+Description=Herdr sidebar Nerd Font icons
+After=herdr.service
+PartOf=herdr.service
+
+[Service]
+ExecStart=%h/.local/bin/herdr-agent-icons
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

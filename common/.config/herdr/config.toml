@@ -5,7 +5,84 @@ prefix = "backtick"
 split_vertical = "prefix+|"
 move_tab_previous = "prefix+<"
 move_tab_next = "prefix+>"
+edit_scrollback = "prefix+shift+e"
+next_agent = "prefix+j"
+previous_agent = "prefix+k"
+focus_pane_down = "prefix+down"
+focus_pane_up = "prefix+up"
+[[keys.command]]
+key = "prefix+e"
+type = "shell"
+command = "\"$HERDR_BIN_PATH\" pane send-text \"$HERDR_ACTIVE_PANE_ID\" '`'"
+[[keys.command]]
+key = "prefix+shift+j"
+type = "shell"
+command = "\"$HOME/.local/bin/herdr-agent-icons\" next"
+[[keys.command]]
+key = "prefix+shift+k"
+type = "shell"
+command = "\"$HOME/.local/bin/herdr-agent-icons\" prev"
 [theme]
 name = "vesper"
+
+[theme.custom]
+panel_bg = "#282828"
+sidebar_bg = "#242424"
+active_row_bg = "#33302b"
+selection_bg = "#3e3a34"
+surface0 = "#32302f"
+surface1 = "#3c3836"
+surface_dim = "#45403d"
+overlay0 = "#7c746c"
+overlay1 = "#9c9388"
+text = "#e5d5c8"
+subtext0 = "#bdae93"
+accent = "#ffc799"
+red = "#ff2e55"
+green = "#00ff66"
+yellow = "#ffd84d"
+blue = "#7aa2d6"
+teal = "#00ffd5"
+peach = "#ffc799"
+mauve = "#c4a8e8"
+
 [session]
 resume_agents_on_restore = true
+
+[ui]
+status_indicators = "symbols"
+sidebar_width = 36
+sidebar_min_width = 24
+sidebar_max_width = 48
+show_agent_labels_on_pane_borders = true
+
+[ui.sidebar.agents]
+row_gap = 1
+rows = [
+  [
+    { token = "state_icon", bold = true },
+    { token = "$badge", fg = "#e5d5c8", bold = true, rules = [
+      { contains = "claude", fg = "#ffc799", bold = true },
+      { contains = "agy", fg = "#c4a8e8", bold = true },
+      { contains = "opencode", fg = "#8fe0e8", bold = true },
+      { contains = "codex", fg = "#7aa2d6", bold = true },
+      { contains = "gemini", fg = "#a8c9e0", bold = true },
+      { contains = "cursor", fg = "#e88b6a", bold = true },
+    ]},
+    { token = "$ws", fg = "#d4b876", bold = false },
+  ],
+  [
+    { token = "$flag", fg = "#00ff66", bold = true, rules = [
+      { contains = "NEEDS", fg = "#ff2e55", bold = true },
+      { contains = "READY", fg = "#00ff66", bold = true },
+    ]},
+    { token = "$task", fg = "#a89f96", dim = false },
+  ],
+]
+
+[ui.sidebar.spaces]
+row_gap = 0
+rows = [
+  ["state_icon", { token = "workspace", fg = "#f5ece2", bold = true }],
+  [{ token = "branch", fg = "#d4b876" }, { token = "git_status", fg = "#b5c76b" }],
+]
