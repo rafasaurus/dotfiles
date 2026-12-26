@@ -628,6 +628,14 @@ static const char *battery_icon(uint64_t pct) {
     return pct <= 20 ? "🪫" : "🔋";
 }
 
+static char power_mode_letter(void) {
+    char epp[32];
+    if (!read_text_file("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference", epp, sizeof epp)) return '?';
+    if (strcmp(epp, "performance") == 0) return 'P';
+    if (strcmp(epp, "power") == 0) return 'S';
+    return 'B';
+}
+
 /* Battery snapshot: returns text like "🔌 🔋 92% ~1.8h" or "🔋 50%" */
 static void battery_text(char *out, size_t outsz) {
     char B[PATH_MAX];
@@ -688,10 +696,11 @@ static void battery_text(char *out, size_t outsz) {
         }
     }
 
+    char mode = power_mode_letter();
     if (have_pct)
-        snprintf(out, outsz, "%s%s %llu%%%s", charging, icon, (unsigned long long)pct, eta);
+        snprintf(out, outsz, "%c %s%s %llu%%%s", mode, charging, icon, (unsigned long long)pct, eta);
     else
-        snprintf(out, outsz, "%s%s%s", charging, icon, eta);
+        snprintf(out, outsz, "%c %s%s%s", mode, charging, icon, eta);
 }
 
 static void battery_details(void) {
