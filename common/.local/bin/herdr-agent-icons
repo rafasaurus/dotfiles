@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+import json, os, re, socket, sys, time
+from pathlib import Path
+
+SOCK = os.environ.get("HERDR_SOCKET_PATH") or str(Path.home() / ".config/herdr/herdr.sock")
+ICONS = {
+    "claude": "\U000f06a9", "agy": "\uec10", "opencode": "\U000f0169",
+    "codex": "\uf489", "gemini": "\uf51b", "cursor": "\U000f018d",
+    "aider": "\uf121", "copilot": "\U000f06a9", "pi": "\U000f09d1",
+}
+FLAGS = {"blocked": "\uf06a NEEDS YOU", "done": "\uf058 READY"}
+PREFIX = re.compile(r"^(?:OC\s*\|\s*|⚑\s*\d+\s*needs you\s*·\s*|Antigravity CLI\s*·\s*|Claude Code\s*[·|—-]\s*|opencode\s*[·|—-]\s*)+", re.I)
+SUBS = [{"type": t} for t in ("pane.agent_detected", "pane.updated", "pane.created", "pane.closed", "pane.exited", "workspace.renamed", "workspace.updated", "tab.renamed")]
+seq = time.time_ns()
+
+
+def rpc(method, params):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(3)
+        s.connect(SOCK)
+        s.sendall((json.dumps({"id": "icons", "method": method, "params": params}) + "\n").encode())
+        buf = b""
+        while b"\n" not in buf and (chunk := s.recv(65536)):
+            buf += chunk
+        return json.loads(buf.split(b"\n", 1)[0])
+
+
+def sync(cache):
+    global seq
+    snap = rpc("session.snapshot", {}).get("result", {}).get("snapshot", {})
+    ws = {w["workspace_id"]: w.get("label") or w["workspace_id"] for w in snap.get("workspaces", [])}
+    seen = set()
+    for a in snap.get("agents", []):
+        pid = a.get("pane_id")
+        if not pid:
+            continue
+        seen.add(pid)
+        name = (a.get("agent") or "agent").strip()
+        title = PREFIX.sub("", (a.get("terminal_title_stripped") or a.get("terminal_title") or "").strip()).strip()
+        tokens = {
+            "flag": FLAGS.get(a.get("agent_status")),
+            "badge": f"{ICONS.get(name.lower(), '\uf489')} {name}",
+            "ws": f"\ue5ff {ws.get(a.get('workspace_id'), '')}".strip() or None,
+            "task": f"\uf460 {title}" if title else None,
+        }
+        sig = tuple(tokens.items())
+        if cache.get(pid) != sig:
+            seq += 1
+            rpc("pane.report_metadata", {"pane_id": pid, "source": "dotfiles:icons", "seq": seq, "tokens": tokens})
+            cache[pid] = sig
+    for pid in list(cache):
+        if pid not in seen:
+            del cache[pid]
+
+
+def jump_ready(direction):
+    snap = rpc("session.snapshot", {}).get("result", {}).get("snapshot", {})
+    ws_order = {w["workspace_id"]: i for i, w in enumerate(snap.get("workspaces", []))}
+    tab_order = {t["tab_id"]: i for i, t in enumerate(snap.get("tabs", []))}
+    agents = sorted(
+        snap.get("agents", []),
+        key=lambda a: (ws_order.get(a.get("workspace_id"), 999), tab_order.get(a.get("tab_id"), 999), a.get("pane_id", "")),
+    )
+    if not agents:
+        return
+    focused = snap.get("focused_pane_id")
+    ready = {"blocked", "done"}
+    if not any(a.get("agent_status") in ready and a.get("pane_id") != focused for a in agents):
+        ready = {"blocked", "done", "idle"}
+    step = 1 if direction == "next" else -1
+    idx = next((i for i, a in enumerate(agents) if a.get("pane_id") == focused), -1 if step == 1 else len(agents))
+    for offset in range(1, len(agents) + 1):
+        cand = agents[(idx + step * offset) % len(agents)]
+        if cand.get("agent_status") in ready and cand.get("pane_id") != focused:
+            rpc("agent.focus", {"target": cand["pane_id"]})
+            return
+
+
+if len(sys.argv) == 2 and sys.argv[1] in ("next", "prev"):
+    jump_ready(sys.argv[1])
+    sys.exit(0)
+
+while True:
+    cache = {}
+    try:
+        sync(cache)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(SOCK)
+            s.settimeout(1.5)
+            s.sendall((json.dumps({"id": "sub", "method": "events.subscribe", "params": {"subscriptions": SUBS}}) + "\n").encode())
+            buf = b""
+            while True:
+                try:
+                    chunk = s.recv(65536)
+                except socket.timeout:
+                    sync(cache)
+                    continue
+                if not chunk:
+                    break
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if line.strip() and '"event"' in line.decode(errors="ignore"):
+                        sync(cache)
+    except Exception:
+        time.sleep(1.5)
