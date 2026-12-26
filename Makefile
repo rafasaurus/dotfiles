@@ -66,6 +66,9 @@ stow : check_dirs
 		mkdir -p "$(HOME)/.claude"; \
 		herdr integration install opencode; \
 		herdr integration install claude; \
+		if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then \
+			systemctl --user enable --now herdr-agent-icons.service; \
+		fi; \
 	fi
 
 restow :
